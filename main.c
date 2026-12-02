@@ -10,7 +10,28 @@
 #define MAX_CONSECUTIVE_SHOTS 3
 #define COOLDOWN_MS 3000LL
 #define BULLET_STEP_MS 50LL
+#define ENEMY_STEP_MS 300LL
 #define FRAME_DELAY_MS 16
+
+#define ENEMY_ROWS 3
+#define ENEMY_COLS 8
+#define NUM_ENEMIES (ENEMY_ROWS * ENEMY_COLS)
+#define ENEMY_START_Y 2
+#define ENEMY_SPACING_X 4
+#define ENEMY_SPACING_Y 2
+
+struct point {
+    int x, y;
+};
+
+struct player {
+    struct point pos;
+    int health;
+};
+
+struct enemy {
+    struct point pos;
+};
 
 /* Represents a single bullet fired by the player. */
 typedef struct {
@@ -21,8 +42,8 @@ typedef struct {
 
 /*
  * Returns the current monotonic clock time in milliseconds.
- * Using a monotonic clock ensures bullet speed and the 3-second cooldown
- * stay accurate regardless of how often keys are pressed.
+ * Using a monotonic clock ensures bullet speed, enemy movement, and the
+ * 3-second cooldown stay accurate regardless of how often keys are pressed.
  */
 static long long get_time_ms(void) {
     struct timespec ts;
@@ -63,12 +84,64 @@ static void update_bullets(Bullet bullets[], int max_bullets, int max_x) {
     }
 }
 
-/* Redraws bullets, the player ship, and a bottom status line. */
+/* Initializes the enemy formation centered near the top of the screen. */
+static void init_enemies(struct enemy enemies[], int max_x) {
+    int formation_width = (ENEMY_COLS - 1) * ENEMY_SPACING_X + 1;
+    int start_x = (max_x > formation_width) ? (max_x - formation_width) / 2 : 0;
+
+    for (int r = 0; r < ENEMY_ROWS; r++) {
+        for (int c = 0; c < ENEMY_COLS; c++) {
+            int idx = r * ENEMY_COLS + c;
+            enemies[idx].pos.x = start_x + c * ENEMY_SPACING_X;
+            enemies[idx].pos.y = ENEMY_START_Y + r * ENEMY_SPACING_Y;
+        }
+    }
+}
+
+/* Moves enemies horizontally, reversing and stepping down at screen edges. */
+static void move_enemies(struct enemy enemies[], int count, int *dir,
+                         int max_x, int limit_y) {
+    int hit_edge = 0;
+    int max_enemy_y = 0;
+
+    for (int i = 0; i < count; i++) {
+        int next_x = enemies[i].pos.x + *dir;
+        if (next_x < 0 || next_x >= max_x) {
+            hit_edge = 1;
+        }
+        if (enemies[i].pos.y > max_enemy_y) {
+            max_enemy_y = enemies[i].pos.y;
+        }
+    }
+
+    if (hit_edge) {
+        *dir = -(*dir);
+        if (max_enemy_y < limit_y) {
+            for (int i = 0; i < count; i++) {
+                enemies[i].pos.y++;
+            }
+        }
+    } else {
+        for (int i = 0; i < count; i++) {
+            enemies[i].pos.x += *dir;
+        }
+    }
+}
+
+/* Redraws bullets, enemies, and the player ship. */
 static void render_scene(const Bullet bullets[], int max_bullets,
-                         int ship_x, int ship_y, int max_y,
-                         int consecutive_shots, int on_cooldown,
-                         long long remaining_cooldown_ms) {
+                         const struct player *player,
+                         const struct enemy enemies[], int enemy_count,
+                         int max_y, int max_x) {
     erase();
+
+    for (int i = 0; i < enemy_count; i++) {
+        int ey = enemies[i].pos.y;
+        int ex = enemies[i].pos.x;
+        if (ey >= 0 && ey < max_y && ex >= 0 && ex < max_x) {
+            mvaddch(ey, ex, 'W');
+        }
+    }
 
     for (int i = 0; i < max_bullets; i++) {
         if (bullets[i].active) {
@@ -76,7 +149,10 @@ static void render_scene(const Bullet bullets[], int max_bullets,
         }
     }
 
-    mvaddch(ship_y, ship_x, '^');
+    if (player->pos.y >= 0 && player->pos.y < max_y &&
+        player->pos.x >= 0 && player->pos.x < max_x) {
+        mvaddch(player->pos.y, player->pos.x, '^');
+    }
 
     refresh();
 }
@@ -93,14 +169,24 @@ int main(void) {
     int max_x = 0;
     getmaxyx(stdscr, max_y, max_x);
 
-    int ship_y = calculate_ship_y(max_y);
-    int ship_x = max_x / 2;
+    struct player player = {
+        .pos = {
+            .x = max_x / 2,
+            .y = calculate_ship_y(max_y),
+        },
+        .health = 3,
+    };
+
+    struct enemy enemies[NUM_ENEMIES];
+    init_enemies(enemies, max_x);
+    int enemy_dir = 1;
 
     Bullet bullets[MAX_BULLETS] = {0};
     int consecutive_shots = 0;
     int on_cooldown = 0;
     long long cooldown_end_ms = 0;
     long long last_bullet_step_ms = get_time_ms();
+    long long last_enemy_step_ms = last_bullet_step_ms;
 
     int running = 1;
     while (running) {
@@ -119,17 +205,17 @@ int main(void) {
                 running = 0;
                 break;
             } else if (ch == KEY_LEFT || ch == 'a' || ch == 'A') {
-                if (ship_x > 0) {
-                    ship_x--;
+                if (player.pos.x > 0) {
+                    player.pos.x--;
                 }
             } else if (ch == KEY_RIGHT || ch == 'd' || ch == 'D') {
-                if (ship_x < max_x - 1) {
-                    ship_x++;
+                if (player.pos.x < max_x - 1) {
+                    player.pos.x++;
                 }
             } else if (ch == ' ') {
                 /* Fire only when not cooling down and there is space above the ship. */
-                if (!on_cooldown && ship_y > 0) {
-                    spawn_bullet(bullets, MAX_BULLETS, ship_x, ship_y - 1);
+                if (!on_cooldown && player.pos.y > 0) {
+                    spawn_bullet(bullets, MAX_BULLETS, player.pos.x, player.pos.y - 1);
                     consecutive_shots++;
                     if (consecutive_shots >= MAX_CONSECUTIVE_SHOTS) {
                         on_cooldown = 1;
@@ -138,9 +224,9 @@ int main(void) {
                 }
             } else if (ch == KEY_RESIZE) {
                 getmaxyx(stdscr, max_y, max_x);
-                ship_y = calculate_ship_y(max_y);
-                if (ship_x >= max_x) {
-                    ship_x = (max_x > 0) ? (max_x - 1) : 0;
+                player.pos.y = calculate_ship_y(max_y);
+                if (player.pos.x >= max_x) {
+                    player.pos.x = (max_x > 0) ? (max_x - 1) : 0;
                 }
                 clear();
             }
@@ -152,13 +238,14 @@ int main(void) {
             last_bullet_step_ms = now_ms;
         }
 
-        long long remaining_ms = on_cooldown ? (cooldown_end_ms - now_ms) : 0;
-        if (remaining_ms < 0) {
-            remaining_ms = 0;
+        /* Advance enemies on a steady timer. */
+        if (now_ms - last_enemy_step_ms >= ENEMY_STEP_MS) {
+            move_enemies(enemies, NUM_ENEMIES, &enemy_dir, max_x, player.pos.y);
+            last_enemy_step_ms = now_ms;
         }
 
-        render_scene(bullets, MAX_BULLETS, ship_x, ship_y, max_y,
-                     consecutive_shots, on_cooldown, remaining_ms);
+        render_scene(bullets, MAX_BULLETS, &player, enemies, NUM_ENEMIES,
+                     max_y, max_x);
 
         napms(FRAME_DELAY_MS);
     }
