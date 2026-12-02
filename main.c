@@ -4,7 +4,7 @@
 
 #define MAX_BULLETS 64
 #define MAX_CONSECUTIVE_SHOTS 3
-#define TICK_MS 1
+#define TICK_MS 20
 #define COOLDOWN_TICKS 60     /* 60 * 50ms = 3000ms (3 seconds) */
 #define ENEMY_MOVE_TICKS 6    /* 6 * 50ms = 300ms */
 
